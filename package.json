@@ -1,0 +1,28 @@
+{
+  "name": "bird-catcher",
+  "version": "0.0.1",
+  "private": true,
+  "description": "X/Twitter 推文、评论与文章转 Markdown；可选下载图片/视频并打包 ZIP。Tampermonkey 脚本。",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AnabasisXu/bird-catcher.git"
+  },
+  "keywords": [
+    "tampermonkey",
+    "userscript",
+    "twitter",
+    "x",
+    "markdown",
+    "media-downloader"
+  ],
+  "scripts": {
+    "test": "node test-userscript.js"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
