@@ -339,6 +339,7 @@
   // document-start 起被动截获响应，按封面 media id 建索引，不额外发请求。
   var MEDIA = null;
   var GQL_MEDIA = {};
+  var GQL_THREADS = {};
   var MEDIA_CAP = { installed: false, responses: 0, errors: 0, mode: '' };
   var GQL_BUDGET = { start: 0, count: 0 };
   var FX_CACHE = {};
@@ -545,7 +546,131 @@
     for (var j = 0; j < keys.length; j++) { gqlWalk(o[keys[j]], depth + 1); }
   }
 
-  function gqlIngest(text) {
+  function gqlUser(t) {
+    var u = t && t.core && t.core.user_results && t.core.user_results.result;
+    var c = (u && (u.core || u.legacy)) || {};
+    return { name: c.name || '', handle: c.screen_name || '' };
+  }
+
+  function gqlText(t) {
+    var l = (t && t.legacy) || {};
+    var text = l.full_text || l.text || '';
+    var media = ((l.extended_entities || l.entities || {}).media) || [];
+    var mediaUrls = {};
+    media.forEach(function (m) { if (m && m.url) { mediaUrls[m.url] = 1; } });
+
+    var tokens = [];
+    function token(md) {
+      tokens.push(md);
+      return '\u0000' + (tokens.length - 1) + '\u0000';
+    }
+    ((l.entities || {}).urls || []).forEach(function (u) {
+      if (!u || !u.url) { return; }
+      if (mediaUrls[u.url]) { text = text.split(u.url).join(''); return; }
+      var expanded = u.expanded_url || u.url;
+      var label = u.display_url || expanded;
+      text = text.split(u.url).join(token('[' + escText(label) + '](' + expanded + ')'));
+    });
+    Object.keys(mediaUrls).forEach(function (u) { text = text.split(u).join(''); });
+    text = escText(text);
+    text = text.replace(/\u0000(\d+)\u0000/g, function (_, n) { return tokens[Number(n)] || ''; });
+    return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function gqlPost(t) {
+    var l = (t && t.legacy) || {};
+    var u = gqlUser(t);
+    var id = (t && t.rest_id) || l.id_str || '';
+    var iso = '';
+    if (l.created_at) {
+      var d = new Date(l.created_at);
+      if (!isNaN(d.getTime())) { iso = d.toISOString(); }
+    }
+    if (!iso) { iso = snowflakeIso(id); }
+    var permalink = (id && u.handle) ? 'https://x.com/' + u.handle + '/status/' + id : '';
+    var post = {
+      id: id,
+      handle: u.handle,
+      name: u.name || u.handle,
+      iso: iso,
+      permalink: permalink,
+      body: gqlText(t),
+      imgs: [],
+      videos: [],
+      poll: null
+    };
+    var media = ((l.extended_entities || l.entities || {}).media) || [];
+    media.forEach(function (m) {
+      if (!m) { return; }
+      var poster = normalizeMediaUrl(m.media_url_https || '');
+      if (m.type === 'photo') {
+        if (!poster) { return; }
+        var alt = (m.ext_alt_text || '图片').replace(/[\[\]]/g, '');
+        post.imgs.push('![' + alt + '](' + poster + ')');
+        registerMedia({ kind: 'image', remote: poster, key: mediaKeyFromUrl(poster), alt: alt });
+        return;
+      }
+      if (m.type !== 'video' && m.type !== 'animated_gif') { return; }
+      var key = mediaKeyFromUrl(poster) || String(m.id_str || '');
+      var variants = (m.video_info && m.video_info.variants) || [];
+      var mp4 = pickMp4(variants);
+      var kind = m.type === 'animated_gif' ? 'gif' : 'video';
+      var v = registerMedia({
+        kind: kind,
+        key: key,
+        poster: poster,
+        remote: permalink ? permalink + '/video/1' : poster,
+        mp4: mp4,
+        alt: kind === 'gif' ? 'GIF 封面' : '视频封面',
+        permalink: permalink,
+        tweetId: id
+      });
+      if (v) { post.videos.push(v); }
+      addGqlVariants(key, variants, poster);
+    });
+    return post;
+  }
+
+  function gqlCollectTweets(o, acc, depth) {
+    if (!o || typeof o !== 'object' || depth > 60) { return; }
+    if (Array.isArray(o)) {
+      for (var i = 0; i < o.length; i++) { gqlCollectTweets(o[i], acc, depth + 1); }
+      return;
+    }
+    if (o.__typename === 'Tweet' && o.rest_id && o.legacy) { acc.push(o); }
+    var keys = Object.keys(o);
+    for (var j = 0; j < keys.length; j++) {
+      if (keys[j] === 'quoted_status_result') { continue; }
+      gqlCollectTweets(o[keys[j]], acc, depth + 1);
+    }
+  }
+
+  function gqlThreadIngest(data) {
+    var tweets = [];
+    gqlCollectTweets(data, tweets, 0);
+    tweets.forEach(function (t) {
+      var l = t.legacy || {};
+      var id = t.rest_id || l.id_str || '';
+      var root = l.conversation_id_str || l.in_reply_to_status_id_str || '';
+      if (!id || !root) { return; }
+      var th = GQL_THREADS[root] || { replies: [], seen: {} };
+      if (!th.seen[id]) {
+        th.seen[id] = 1;
+        if (id !== root) { th.replies.push(t); }
+      }
+      GQL_THREADS[root] = th;
+    });
+  }
+
+  function gqlReplies(rootId) {
+    var th = GQL_THREADS[String(rootId || '')];
+    if (!th || !th.replies || !th.replies.length) { return []; }
+    return th.replies.map(gqlPost).filter(function (t) {
+      return t && (t.body || t.imgs.length || t.videos.length || t.poll);
+    });
+  }
+
+  function gqlIngest(text, url) {
     if (!text || typeof text !== 'string') { return; }
     if (!gqlAdmit()) { return; }
     if (text.length > 2000000) { text = text.slice(0, 2000000); }
@@ -553,6 +678,9 @@
     try { data = JSON.parse(text); } catch (e) { return; }
     MEDIA_CAP.responses++;
     try { gqlWalk(data, 0); } catch (e) { MEDIA_CAP.errors++; }
+    if (/TweetDetail/i.test(url || '')) {
+      try { gqlThreadIngest(data); } catch (e) { MEDIA_CAP.errors++; }
+    }
   }
 
   function gqlWanted(url) {
@@ -575,7 +703,7 @@
                 var url = (res && res.url) ||
                   (typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url)) || '';
                 if (!gqlWanted(url) || !res || !res.clone) { return; }
-                res.clone().text().then(gqlIngest).catch(function () { MEDIA_CAP.errors++; });
+                res.clone().text().then(function (t) { gqlIngest(t, url); }).catch(function () { MEDIA_CAP.errors++; });
               } catch (e) { MEDIA_CAP.errors++; }
             }).catch(function () {});
           } catch (e) { MEDIA_CAP.errors++; }
@@ -602,7 +730,7 @@
                 var text = '';
                 if (!self.responseType || self.responseType === 'text') { text = self.responseText || ''; }
                 else if (self.responseType === 'json' && self.response) { text = JSON.stringify(self.response); }
-                if (text) { gqlIngest(text); }
+                if (text) { gqlIngest(text, url); }
               } catch (e) { MEDIA_CAP.errors++; }
             }, { once: true });
           } catch (e) { MEDIA_CAP.errors++; }
@@ -695,7 +823,7 @@
     window.addEventListener('message', function (e) {
       if (e.source !== window || (e.origin && e.origin !== location.origin)) { return; }
       var d = e.data;
-      if (d && d.__xmdGql === 1) { gqlIngest(d.body); }
+      if (d && d.__xmdGql === 1) { gqlIngest(d.body, d.url); }
     });
     var target = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
     var ok = false;
@@ -1263,6 +1391,13 @@
                     xOwn(article, 'div[lang]').filter(ownMain)[0];
     var body = contentEl ? toMd(contentEl, base, { twitter: true }) : '';
 
+    // 长推文用 twitterArticleReadView 渲染，没有 tweetText/div[lang]
+    var longform = xLongformParts(article);
+    if (longform && longform.bodyMd) {
+      contentEl = longform.bodyEl;
+      body = (longform.title ? '# ' + longform.title + '\n\n' : '') + longform.bodyMd;
+    }
+
     // 时间：<time datetime> → 雪花 ID 解码 → 相对时间
     var timeEl = xOwn(article, 'time[datetime]').filter(ownMain)[0];
     var iso = timeEl ? (timeEl.getAttribute('datetime') || '') : '';
@@ -1389,6 +1524,18 @@
     if (timeEl) { date = fmtTime(timeEl.getAttribute('datetime')); }
     if (!name && !handle && !date) { return null; }
     return { name: name, handle: handle, date: date };
+  }
+
+  function xLongformParts(root) {
+    var titleEl = root.querySelector('[data-testid="twitter-article-title"]');
+    var bodyEl = root.querySelector('[data-testid="twitterArticleRichTextView"]') ||
+                 root.querySelector('[data-testid="longformRichTextComponent"]');
+    if (!titleEl && !bodyEl) { return null; }
+    return {
+      title: titleEl ? oneLine(titleEl.textContent) : '',
+      bodyEl: bodyEl,
+      bodyMd: bodyEl ? toMd(bodyEl, location.href, { twitter: true }) : ''
+    };
   }
 
   // X 附带文章（data-article-part 四部件）与 X Article 页共用
@@ -1531,9 +1678,12 @@
     if (!mainEl) { return null; }
     var main = xParsePost(mainEl, currentId, u.href);
     var inline = xArticleParts(mainEl);
-    var rest = xTopArticles().filter(function (a) { return a !== mainEl; })
-      .map(function (a) { return xParsePost(a, currentId, u.href); })
-      .filter(function (t) { return t.body || t.imgs.length || t.videos.length || t.poll; });
+    var rest = gqlReplies(currentId);
+    if (!rest.length) {
+      rest = xTopArticles().filter(function (a) { return a !== mainEl; })
+        .map(function (a) { return xParsePost(a, currentId, u.href); })
+        .filter(function (t) { return t.body || t.imgs.length || t.videos.length || t.poll; });
+    }
     return xBuildThread(u, main, rest, inline, {});
   }
 
@@ -1564,6 +1714,16 @@
 
     hudShow('抓取评论区 · 已捕获 0 条 · ESC 结束');
     try {
+      mainEl = xFindMainArticle(currentId);
+      if (mainEl) {
+        main = xParsePost(mainEl, currentId, u.href);
+        inline = xArticleParts(mainEl);
+      }
+      var cached = main ? gqlReplies(currentId) : [];
+      if (cached.length) {
+        hudUpdate('读取评论区 · ' + cached.length + ' 条');
+        return xBuildThread(u, main, cached, inline, { fromGraphQL: true });
+      }
       while (attempts < CFG.xScroll.maxAttempts && !run.stop) {
         attempts++;
         if (!mainEl) {
@@ -2273,6 +2433,9 @@
       registry: function () { return MEDIA; },
       gql: function () { return GQL_MEDIA; },
       capture: function () { return MEDIA_CAP; },
+      ingest: function (text, url) { gqlIngest(text, url); },
+      threads: function () { return GQL_THREADS; },
+      replies: gqlReplies,
       reset: resetMedia,
       key: mediaKeyFromUrl,
       pickMp4: pickMp4,

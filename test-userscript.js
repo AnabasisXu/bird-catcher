@@ -535,4 +535,60 @@ ${tweet({ handle: '/bob', name: 'Bob', rawhandle: '@bob', body: 'Replying here t
     assert.ok(/仅远程链接/.test(status.textContent), '状态提示仅远程链接');
     console.log('PASS 18 浮窗开关：默认关 / 开 / 关');
   }
+
+  // ================================================================ 19. 长推文 + GraphQL 评论
+  {
+    const longform = `<!doctype html><html><head><title>Long</title></head><body>
+<article>
+  <div data-testid="User-Name"><a href="/u"><span>User</span></a> <a href="/u"><span>@u</span></a></div>
+  <div data-testid="twitterArticleReadView">
+    <div data-testid="twitter-article-title">Long Title</div>
+    <div data-testid="twitterArticleRichTextView"><p>long body</p></div>
+  </div>
+  <a href="/u/status/200"><time datetime="2026-12-27T00:00:00.000Z">1d</time></a>
+</article></body></html>`;
+    const w = quiet(load(longform, 'https://x.com/u/status/200'));
+    const reply = (id, name, handle, text) => ({
+      __typename: 'Tweet',
+      rest_id: id,
+      core: { user_results: { result: { core: { name, screen_name: handle } } } },
+      legacy: {
+        conversation_id_str: '200',
+        in_reply_to_status_id_str: '200',
+        full_text: text,
+        created_at: 'Mon Dec 28 00:00:00 +0000 2026'
+      }
+    });
+    w.__md.media.ingest(JSON.stringify({
+      data: {
+        threaded_conversation_with_injections_v2: {
+          instructions: [{
+            entries: [
+              { content: { itemContent: { tweet_results: { result: reply('201', 'Alice', 'alice', 'reply one') } } } },
+              { content: { itemContent: { tweet_results: { result: reply('202', 'Bob', 'bob', 'reply two') } } } }
+            ]
+          }]
+        }
+      }
+    }), 'https://x.com/i/api/graphql/foo/TweetDetail?variables=x');
+    assert.strictEqual(w.__md.media.replies('200').length, 2, 'GraphQL 评论进入缓存');
+
+    let scrolls = 0, last = null;
+    w.scrollBy = () => { scrolls++; };
+    w.URL.createObjectURL = () => 'blob:x';
+    w.URL.revokeObjectURL = () => {};
+    w.HTMLAnchorElement.prototype.click = function () { last = this.download; };
+    w.__md.config.xScroll.maxAttempts = 5;
+    w.__md.config.xScroll.minDelay = 0;
+    w.__md.config.xScroll.maxDelay = 0;
+    const res = await w.__md.run('save');
+    assert.strictEqual(scrolls, 0, '有 GraphQL 评论时不滚动');
+    assert.strictEqual(res.stats.replies, 2);
+    assert.ok(res.markdown.includes('# Long Title'), '长推文标题');
+    assert.ok(res.markdown.includes('long body'), '长推文正文');
+    assert.ok(res.markdown.includes('## 评论区（2 条）'), '评论区标题');
+    assert.ok(res.markdown.includes('reply one') && res.markdown.includes('reply two'), '评论正文');
+    assert.ok(/\.md$/.test(last), '默认媒体关闭仍保存 .md');
+    console.log('PASS 19 长推文正文 + GraphQL 评论，不滚动');
+  }
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });
