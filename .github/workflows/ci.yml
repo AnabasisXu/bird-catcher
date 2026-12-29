@@ -12,6 +12,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm config set registry https://registry.npmjs.org
-      - run: npm install --no-audit --no-fund
+      - run: npm config set registry https://registry.npmjs.org && npm config get registry && npm config list
+      - run: npm install --no-audit --no-fund --loglevel verbose || { cat /home/runner/.npm/_logs/*-debug-0.log | tail -80; exit 1; }
       - run: npm test
