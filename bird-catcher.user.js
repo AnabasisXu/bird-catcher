@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bird Catcher
 // @namespace    https://github.com/AnabasisXu/bird-catcher
-// @version      0.0.1
+// @version      0.0.2
 // @description  把 X/Twitter 推文、评论与文章保存为 Markdown；可选下载媒体（默认关），Alt+W 保存 / Alt+Shift+W 复制
 // @author       AnabasisXu
 // @license      LicenseRef-MITNC-1.1
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.0.1';
+  var VERSION = '0.0.2';
 
   // 有 grant 时脚本跑在隔离世界（不受页面 CSP 限制），API 要挂到页面 window 上才能从 console 调
   var W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
@@ -1238,8 +1238,10 @@
         r.markdown = md;
         r.chars = md.length;
         var name = r.fileName.replace(/\.md$/i, '') + '.zip';
-        var folder = name.replace(/\.zip$/i, '') + '/';
-        var entries = [{ name: folder + 'note.md', bytes: new TextEncoder().encode(md) }];
+        var base = name.replace(/\.zip$/i, '');
+        var folder = base + '/';
+        // 压缩包里的 Markdown 跟压缩包同名，解压后不用再重命名
+        var entries = [{ name: folder + base + '.md', bytes: new TextEncoder().encode(md) }];
         items.forEach(function (it) {
           if (it.local && it.bytes) { entries.push({ name: folder + it.local, bytes: it.bytes }); }
         });
@@ -1501,10 +1503,13 @@
     return el ? (el.getAttribute('content') || '').trim() : '';
   }
 
-  function xByline(el) {
+  function xByline(el, exclude) {
     if (!el) { return null; }
     var name = '', handle = '', date = '', i, l, t;
-    var links = Array.prototype.slice.call(el.querySelectorAll('a'));
+    // 排除正文：文章正文里的 @mention 会被误当成作者
+    var links = Array.prototype.slice.call(el.querySelectorAll('a')).filter(function (a) {
+      return !exclude || !exclude.contains(a);
+    });
     for (i = 0; i < links.length; i++) {
       l = links[i];
       t = (l.textContent || '').trim();
@@ -1520,7 +1525,9 @@
         if (m && X_RESERVED.indexOf(m[1].toLowerCase()) < 0) { handle = m[1]; break; }
       }
     }
-    var timeEl = el.querySelector('time[datetime]');
+    var timeEl = Array.prototype.slice.call(el.querySelectorAll('time[datetime]')).filter(function (x) {
+      return !exclude || !exclude.contains(x);
+    })[0];
     if (timeEl) { date = fmtTime(timeEl.getAttribute('datetime')); }
     if (!name && !handle && !date) { return null; }
     return { name: name, handle: handle, date: date };
@@ -1627,8 +1634,33 @@
     };
   }
 
-  function xArticlePage(u) {
+  // 文章页：旧前端是 data-article-part 四部件，新前端只有 twitterArticleReadView
+  function xArticlePartsOfPage() {
     var parts = xArticleParts(document);
+    if (parts) { return parts; }
+    var lf = xLongformParts(document);
+    if (!lf) { return null; }
+    var root = document.querySelector('[data-testid="twitterArticleReadView"]') || document.body;
+    // 标题区上方的媒体图是封面；正文图由 toMd 处理
+    var cover = '';
+    var imgs = root.querySelectorAll('img[src*="pbs.twimg.com/"]');
+    for (var i = 0; i < imgs.length; i++) {
+      if (lf.bodyEl && lf.bodyEl.contains(imgs[i])) { continue; }
+      if (!xImageUrl(imgs[i])) { continue; }
+      cover = xImageMd(imgs[i]);
+      break;
+    }
+    return {
+      title: lf.title || pageTitle(),
+      byline: xByline(root, lf.bodyEl),
+      cover: cover,
+      bodyMd: lf.bodyMd,
+      link: ''
+    };
+  }
+
+  function xArticlePage(u) {
+    var parts = xArticlePartsOfPage();
     if (!parts) { return null; }
     var out = [];
     if (parts.byline) {
@@ -1702,6 +1734,17 @@
     });
   }
 
+  function scrollTopOf() {
+    var el = document.scrollingElement || document.documentElement;
+    return el ? el.scrollTop : 0;
+  }
+
+  function atPageBottom() {
+    var el = document.scrollingElement || document.documentElement;
+    if (!el) { return true; }
+    return el.scrollTop + window.innerHeight >= el.scrollHeight - 4;
+  }
+
   async function xExtractThreadFull(u) {
     resetMedia();
     var currentId = xIdFromPath(u);
@@ -1710,7 +1753,25 @@
 
     var mainEl = null, main = null, inline = null;
     var seen = {}, comments = [];
-    var sameScroll = 0, attempts = 0;
+    var attempts = 0, positions = {};
+
+    // 抓当前已渲染的评论，返回这一轮是否新增
+    function collect() {
+      var before = comments.length;
+      var arts = xTopArticles();
+      for (var i = 0; i < arts.length; i++) {
+        if (arts[i] === mainEl) { continue; }
+        var t = xParsePost(arts[i], currentId, u.href);
+        if (t.id && t.id === currentId) { continue; }
+        if (!t.body && !t.imgs.length && !t.videos.length && !t.poll) { continue; }
+        var key = t.id || (t.handle + ':' + t.body.slice(0, 40));
+        if (seen[key]) { continue; }
+        if (main && main.id && key === main.id) { continue; }
+        seen[key] = 1;
+        comments.push(t);
+      }
+      return comments.length > before;
+    }
 
     hudShow('抓取评论区 · 已捕获 0 条 · ESC 结束');
     try {
@@ -1724,8 +1785,7 @@
         hudUpdate('读取评论区 · ' + cached.length + ' 条');
         return xBuildThread(u, main, cached, inline, { fromGraphQL: true });
       }
-      while (attempts < CFG.xScroll.maxAttempts && !run.stop) {
-        attempts++;
+      while (!run.stop) {
         if (!mainEl) {
           mainEl = xFindMainArticle(currentId);
           if (mainEl) {
@@ -1733,32 +1793,22 @@
             inline = xArticleParts(mainEl);           // 滚动后主推文可能被虚拟化卸载，先取
           }
         }
-        var arts = xTopArticles();
-        for (var i = 0; i < arts.length; i++) {
-          if (arts[i] === mainEl) { continue; }
-          var t = xParsePost(arts[i], currentId, u.href);
-          if (t.id && t.id === currentId) { continue; }
-          if (!t.body && !t.imgs.length && !t.videos.length && !t.poll) { continue; }
-          var key = t.id || (t.handle + ':' + t.body.slice(0, 40));
-          if (seen[key]) { continue; }
-          if (main && main.id && key === main.id) { continue; }
-          seen[key] = 1;
-          comments.push(t);
-        }
+        var gained = collect();
         hudUpdate('抓取评论区 · 已捕获 ' + comments.length + ' 条 · ESC 结束');
-        if (run.stop) { break; }
 
-        var y0 = document.documentElement.scrollTop;
+        // 到底就收工：虚拟列表在底部会把 scrollTop 夹回去，继续滚只是空转。至少滚一次，给 X 一帧渲染时间
+        var y = Math.round(scrollTopOf());
+        var stalled = !gained && (atPageBottom() || positions[y]);
+        if (stalled && attempts > 0) { run.reason = 'bottom'; break; }
+
+        if (attempts >= CFG.xScroll.maxAttempts) { break; }
+        attempts++;
+        positions[y] = 1;
         try { window.scrollBy(0, window.innerHeight * 0.8); } catch (e) { /* ignore */ }
         await sleepAbortable(CFG.xScroll.minDelay +
           Math.random() * (CFG.xScroll.maxDelay - CFG.xScroll.minDelay), run);
-        if (run.stop) { break; }
-        var y1 = document.documentElement.scrollTop;
-        if (Math.abs(y1 - y0) < 10) {
-          sameScroll++;
-          if (sameScroll >= 3) { break; }
-        } else { sameScroll = 0; }
       }
+      if (!run.stop) { collect(); }                   // 最后一屏新渲染的评论
     } finally {
       hudHide();
       activeRun = null;

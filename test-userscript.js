@@ -399,9 +399,10 @@ ${tweet({ handle: '/bob', name: 'Bob', rawhandle: '@bob', body: 'Replying here t
     const res = await w.__md.run('save');
     assert.ok(/\.zip$/.test(last), '媒体保存为 zip: ' + last);
     const entries = zipEntries(await blobs[blobs.length - 1].arrayBuffer());
-    const noteKey = entryKey(entries, '/note.md');
-    assert.ok(noteKey, 'ZIP 内有 <文件夹>/note.md');
-    const folder = noteKey.slice(0, -'note.md'.length);
+    const base = last.replace(/\.zip$/i, '');
+    const noteKey = entryKey(entries, '/' + base + '.md');
+    assert.ok(noteKey, 'ZIP 内的 Markdown 与压缩包同名: ' + noteKey);
+    const folder = base + '/';
     Object.keys(entries).forEach((k) => assert.ok(k.startsWith(folder), '所有文件都在同一顶层文件夹: ' + k));
     const imgKey = entryKey(entries, '/media/ABC.jpg');
     const mp4Key = entryKey(entries, '/media/999.mp4');
@@ -506,7 +507,7 @@ ${tweet({ handle: '/bob', name: 'Bob', rawhandle: '@bob', body: 'Replying here t
     assert.ok(calls.some((u) => /name=large/.test(u)), '回退到 name=large');
     const entries = zipEntries(await blobs[blobs.length - 1].arrayBuffer());
     const fileKey = entryKey(entries, '/media/FALL.jpg');
-    const noteKey = entryKey(entries, '/note.md');
+    const noteKey = entryKey(entries, '/' + last.replace(/\.zip$/i, '') + '.md');
     assert.ok(fileKey && entries[fileKey].length === 4, '回退后的图片写入 ZIP');
     const note = new TextDecoder().decode(entries[noteKey]);
     assert.ok(note.includes('![big](media/FALL.jpg)'), '回退图片链接改本地');
@@ -590,5 +591,63 @@ ${tweet({ handle: '/bob', name: 'Bob', rawhandle: '@bob', body: 'Replying here t
     assert.ok(res.markdown.includes('reply one') && res.markdown.includes('reply two'), '评论正文');
     assert.ok(/\.md$/.test(last), '默认媒体关闭仍保存 .md');
     console.log('PASS 19 长推文正文 + GraphQL 评论，不滚动');
+  }
+
+  // ================================================================ 20. 文章页：新前端 twitterArticleReadView
+  {
+    const art = `<!doctype html><html><head><title>X</title><meta property="og:title" content="X"></head><body><main>
+<article data-testid="twitterArticleReadView">
+  <div><a href="/someone/article/123/media/1"><img src="https://pbs.twimg.com/media/COVER?format=jpg&name=medium" alt="封面"></a></div>
+  <div>
+    <div data-testid="twitter-article-title">Verification loops are broken</div>
+    <div><a href="/someone">Someone</a><a href="/someone">@someone</a><time datetime="2026-12-29T20:33:37.000Z">Dec 30</time></div>
+    <div data-testid="twitterArticleRichTextView"><p>${'正文内容。'.repeat(30)}</p><p>尾部提到 <a href="/other">@other</a>。</p><img src="https://pbs.twimg.com/media/BODY?format=jpg&name=medium" alt="内图"></div>
+  </div>
+</article></main></body></html>`;
+    const w = quiet(load(art, 'https://x.com/someone/article/123'));
+    const blobs = [];
+    let last = null;
+    w.URL.createObjectURL = (b) => { blobs.push(b); return 'blob:x'; };
+    w.URL.revokeObjectURL = () => {};
+    w.HTMLAnchorElement.prototype.click = function () { last = this.download; };
+    const res = await w.__md.run('save');
+    assert.ok(/^2026-\d\d-\d\d someone Verification loops are broken\.md$/.test(last),
+      '文件名带文章标题: ' + last);
+    assert.ok(res.markdown.includes('# Verification loops are broken'), '文章标题作 H1');
+    const byline = (res.markdown.match(/^\*.*\*$/m) || [''])[0];
+    assert.ok(byline.includes('Someone (@someone) 2026-12-29 20:33Z'), '作者行取页头: ' + byline);
+    assert.ok(!byline.includes('@other'), '正文 @mention 不进作者行');
+    assert.ok(res.markdown.includes('![封面](https://pbs.twimg.com/media/COVER?format=jpg&name=orig)'), '封面图');
+    assert.ok(res.markdown.includes('![内图](https://pbs.twimg.com/media/BODY?format=jpg&name=orig)'), '正文图');
+    console.log('PASS 20 文章页 twitterArticleReadView：标题进文件名 + 作者 + 封面');
+  }
+
+  // ================================================================ 21. 滚动到底即停止
+  {
+    const h = `<!doctype html><html><head><title>T</title></head><body>
+<article>
+  <div data-testid="User-Name"><a href="/u"><span>User</span></a> <a href="/u"><span>@u</span></a></div>
+  <div data-testid="tweetText">main post</div>
+  <a href="/u/status/300"><time datetime="2026-12-27T00:00:00.000Z">1d</time></a>
+</article>
+<article>
+  <div data-testid="User-Name"><a href="/r"><span>Replyer</span></a> <a href="/r"><span>@r</span></a></div>
+  <div data-testid="tweetText">only reply</div>
+  <a href="/r/status/301"><time datetime="2026-12-27T01:00:00.000Z">1d</time></a>
+</article></body></html>`;
+    const w = quiet(load(h, 'https://x.com/u/status/300'));
+    let scrolls = 0, last = null;
+    w.scrollBy = () => { scrolls++; };
+    w.URL.createObjectURL = () => 'blob:x';
+    w.URL.revokeObjectURL = () => {};
+    w.HTMLAnchorElement.prototype.click = function () { last = this.download; };
+    w.__md.config.xScroll.maxAttempts = 50;
+    w.__md.config.xScroll.minDelay = 0;
+    w.__md.config.xScroll.maxDelay = 0;
+    const res = await w.__md.run('save');
+    assert.ok(scrolls <= 2, '到底后不再继续滚动: ' + scrolls + ' 次');
+    assert.strictEqual(res.stats.replies, 1, '边界内的回复仍然抓到');
+    assert.ok(/\.md$/.test(last), '仍然保存 .md');
+    console.log('PASS 21 滚动到底即停:', scrolls, '次滚动');
   }
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

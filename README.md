@@ -15,7 +15,7 @@
 - 视频：从 X 的 GraphQL 响应里取 MP4，按短边 ≤720 选最高码率
 - 输出：`Alt+W` 保存；`Alt+Shift+W` 复制当前页面，不滚动
 - 媒体关闭时只保存 `.md`，图片/视频保留远程链接
-- 媒体开启时保存 `.zip`，包含 `note.md` 和本地媒体
+- 媒体开启时保存 `.zip`，包含与压缩包同名的 Markdown 和 `media/` 本地媒体
 
 ## 安装
 
@@ -51,16 +51,16 @@ __md.panel.show()
 ## ZIP 结构
 
 ```text
-2026-12-29 SpaceX Falcon 9 launches 24 Sta.zip
-  2026-12-29 SpaceX Falcon 9 launches 24 Sta/
-    note.md
-    media/
-      1946437480997335041.jpg
-      1946437480997335041.mp4
-      GwMioJ3WgAIX6hR.jpg
+ 2026-12-29 SpaceX Falcon 9 launches 24 Sta.zip
+   2026-12-29 SpaceX Falcon 9 launches 24 Sta/
+     2026-12-29 SpaceX Falcon 9 launches 24 Sta.md
+     media/
+       1946437480997335041.jpg
+       1946437480997335041.mp4
+       GwMioJ3WgAIX6hR.jpg
 ```
 
-`note.md` 里的链接写成 `media/...`，解压后可以直接用编辑器打开。
+压缩包里的 `.md` 与压缩包同名，里面的链接写成 `media/...`，解压后可以直接用编辑器打开。
 
 ## 媒体与隐私
 

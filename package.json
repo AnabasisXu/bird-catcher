@@ -1,6 +1,6 @@
 {
   "name": "bird-catcher",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "X/Twitter 推文、评论与文章转 Markdown；可选下载图片/视频并打包 ZIP。Tampermonkey 脚本。",
   "license": "SEE LICENSE IN LICENSE",
