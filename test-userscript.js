@@ -622,7 +622,17 @@ ${tweet({ handle: '/bob', name: 'Bob', rawhandle: '@bob', body: 'Replying here t
     console.log('PASS 20 文章页 twitterArticleReadView：标题进文件名 + 作者 + 封面');
   }
 
-  // ================================================================ 21. 滚动到底即停止
+  // ================================================================ 21. 生效范围：只在 X 域名
+  {
+    const header = SRC.slice(0, SRC.indexOf('// ==/UserScript=='));
+    const matches = header.match(/^\/\/ @match\s+(\S+)$/gm)
+      .map((l) => l.replace(/^\/\/ @match\s+/, '')).sort();
+    assert.deepStrictEqual(matches, ['https://*.twitter.com/*', 'https://*.x.com/*'],
+      '只匹配 X 域名: ' + matches.join(', '));
+    console.log('PASS 21 @match 只在 X 域名:', matches.join(' '));
+  }
+
+  // ================================================================ 22. 滚动到底即停止
   {
     const h = `<!doctype html><html><head><title>T</title></head><body>
 <article>
@@ -648,6 +658,6 @@ ${tweet({ handle: '/bob', name: 'Bob', rawhandle: '@bob', body: 'Replying here t
     assert.ok(scrolls <= 2, '到底后不再继续滚动: ' + scrolls + ' 次');
     assert.strictEqual(res.stats.replies, 1, '边界内的回复仍然抓到');
     assert.ok(/\.md$/.test(last), '仍然保存 .md');
-    console.log('PASS 21 滚动到底即停:', scrolls, '次滚动');
+    console.log('PASS 22 滚动到底即停:', scrolls, '次滚动');
   }
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

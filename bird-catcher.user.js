@@ -9,7 +9,8 @@
 // @supportURL   https://github.com/AnabasisXu/bird-catcher/issues
 // @downloadURL  https://raw.githubusercontent.com/AnabasisXu/bird-catcher/main/bird-catcher.user.js
 // @updateURL    https://raw.githubusercontent.com/AnabasisXu/bird-catcher/main/bird-catcher.user.js
-// @match        *://*/*
+// @match        https://*.x.com/*
+// @match        https://*.twitter.com/*
 // @noframes
 // @run-at       document-start
 // @grant        GM_getValue
